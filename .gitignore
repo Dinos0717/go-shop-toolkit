@@ -1,0 +1,19 @@
+# 构建产物（发布包里的正式产物走 GitHub Release，不进仓库）
+/dist/*.zip
+/dist/spider.exe
+/dist/spider
+/dist/.stage/
+/dist/configs/
+/dist/data/
+/dist/README.md
+
+# 根目录里手动构建的二进制
+/spider.exe
+/spider
+
+# 临时验证目录
+/.verify/
+
+# 系统垃圾
+.DS_Store
+Thumbs.db

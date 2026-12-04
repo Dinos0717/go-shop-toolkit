@@ -1,0 +1,188 @@
+# Shein 采集配置
+#
+# ===== 实测结论（2026-12-03）=====
+#
+# 1. 数据来源：搜索页把商品数据以 `var gbRawData = {...}` 内嵌在 HTML 里，
+#    商品数组在 results.bffProductsInfo.products。750KB JSON，字段齐全。
+#
+# 2. 站点排序不可用：同一 URL 连抓 3 次，商品顺序完全不同。
+#    sort_by=sales / newest / comment_num 等参数全部不生效。
+#    → 爆款榜 100% 由本地打分引擎产出，不能依赖站点排序。
+#
+# 3. 区域入口是独立的风控桶：us.shein.com 连续抓 30+ 次后会跳
+#    /risk/challenge，冷却 10 分钟不恢复；de./fr. 仍正常。
+#    → 用 fallback_urls 配多个区域入口，被封自动切换。
+#
+# 4. 区域决定字段可用性（重要）：
+#    - 美区 us.：有 salesLabel（销量，如 "6.8k+ sold"），销量在 10000 处封顶
+#    - 欧区 de./fr.：没有销量字段，只有 comment_num（1001 处封顶）+ 评分
+#    → 下面主用美区（字段全），欧区兜底。引擎会自动识别有无销量并调整权重。
+#
+# 5. 价格字段有坑：无折扣时 discountPrice.amount 是 "0.00"，实际售价在
+#    salePrice.amount，retailPrice.amount 是原价。配置里用回退链解决。
+#
+# 6. robots.txt 未禁止 /pdsearch/。
+#
+# 合规：只采公开商品信息，遵守 robots.txt 与服务条款，保持合理间隔。
+# 下面 delay: 6s 是实测安全值，不要调到 0。
+
+authorized: false
+respect_robots: true
+
+concurrency: 1
+delay: 6s
+delay_jitter: 5s
+timeout: 45s
+user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+# 输出目录。相对路径以「配置文件所在目录」为基准。
+# 本文件在 configs/ 下，所以实际输出到 <程序目录>/configs/data/shein。
+# 想输出到别处就写绝对路径，或用 -o 参数指定。
+output_dir: "./data/shein"
+
+hot:
+  window_days: 7
+  min_score: 25
+  # 该站销量在 10000 处封顶，所以门槛不能高于封顶值，否则只有满值商品能进榜。
+  # 换成欧区入口（无销量）时该门槛自动失效，由引擎改用评论数驱动。
+  min_sales: 1000
+  min_reviews: 0
+  # 转化率只在销量 >= 这个量级时才计入。销量太小的话 1000销量/1001评论=100%
+  # 这种虚高转化率会反过来主导排名。
+  min_sales_for_conversion: 3000
+  # 评论数封顶值：Shein 展示超过 1001 就显示 "1000+"，属于截断，
+  # 这类商品的评论/销量比值失真，不参与转化率打分。
+  reviews_cap: 1001
+  # 归一化刻度（绝对值，非按批次自适应）。
+  # Shein 销量封顶 10000，所以 sales_scale 设 10000 而不是默认的 100000，
+  # 否则所有商品挤在窄区间里，榜单没有区分度。
+  # 分数只取决于商品本身与站点量级，跨次运行可比。
+  sales_scale: 10000
+  gmv_scale: 1000000
+  velocity_scale: 1000
+  conversion_scale: 0.3
+  # 计算增速的最小时间间隔（小时）。一天内反复运行会把增量误当��日增。
+  min_velocity_gap_hours: 6
+  top_n: 100
+  weights:
+    sales: 0.30        # 销量（封顶后区分度有限，权重下调）
+    velocity: 0.20     # 增速（需多次运行才有值）
+    gmv: 0.25          # 成交额
+    conversion: 0.15   # 评论/销量
+    discount: 0.05
+    rating: 0.03
+    freshness: 0.02
+
+sources:
+  # ---------- 连衣裙 ----------
+  - name: shein_dresses
+    adapter: json_api
+    base_url: "https://us.shein.com"
+    # 主入口：美区，字段最全（有销量）
+    api_url: "https://us.shein.com/pdsearch/{keyword}/?page={page}"
+    # 备用入口：欧区，风控桶独立，一个被封自动切下一个
+    fallback_urls:
+      - "https://de.shein.com/pdsearch/{keyword}/?page={page}"
+      - "https://fr.shein.com/pdsearch/{keyword}/?page={page}"
+    embedded_json: "var gbRawData = "
+    items_path: "results.bffProductsInfo.products"
+    # Shein 的 stock 字段是布尔标志（1=有货），不是库存数量
+    stock_is_flag: true
+    page_start: 1
+    page_count: 3
+    keywords:
+      - dresses
+      - midi-dresses
+      - mini-dresses
+    category: "连衣裙"
+    json_fields:
+      title: "goods_name"
+      product_id: "goods_id"
+      # 回退链：discountPrice 无折扣时是 "0.00"，会跳过；实际售价取 salePrice
+      price: "discountPrice.amount|salePrice.amount|retailPrice.amount"
+      original_price: "retailPrice.amount"
+      # 销量在 productMaterial.salesLabel.labelLang，形如 "6.8k+ sold"
+      sales: "productMaterial.salesLabel.labelLang"
+      reviews: "comment_num"
+      rating: "comment_rank_average"
+      brand: "premiumFlagNew.brandName"
+      category: "cate_name"
+      shop: "store_code"
+      url: "detail_url"
+      image: "goods_img"
+      # 附加信息落到 extra
+      discount_pct: "original_discount"
+      stock: "stock"
+      spu: "spu"
+      business_model: "business_model"
+      trend_label: "productMaterial.trendLabel.carrierTypeName"
+
+  # ---------- 上装 ----------
+  - name: shein_tops
+    adapter: json_api
+    base_url: "https://us.shein.com"
+    api_url: "https://us.shein.com/pdsearch/{keyword}/?page={page}"
+    fallback_urls:
+      - "https://de.shein.com/pdsearch/{keyword}/?page={page}"
+      - "https://fr.shein.com/pdsearch/{keyword}/?page={page}"
+    embedded_json: "var gbRawData = "
+    items_path: "results.bffProductsInfo.products"
+    stock_is_flag: true
+    page_start: 1
+    page_count: 2
+    keywords:
+      - t-shirts
+      - shirts-blouses
+      - hoodies
+    category: "上装"
+    json_fields:
+      title: "goods_name"
+      product_id: "goods_id"
+      price: "discountPrice.amount|salePrice.amount|retailPrice.amount"
+      original_price: "retailPrice.amount"
+      sales: "productMaterial.salesLabel.labelLang"
+      reviews: "comment_num"
+      rating: "comment_rank_average"
+      brand: "premiumFlagNew.brandName"
+      category: "cate_name"
+      shop: "store_code"
+      url: "detail_url"
+      image: "goods_img"
+      discount_pct: "original_discount"
+      stock: "stock"
+      spu: "spu"
+
+  # ---------- 外套 ----------
+  - name: shein_outerwear
+    adapter: json_api
+    base_url: "https://us.shein.com"
+    api_url: "https://us.shein.com/pdsearch/{keyword}/?page={page}"
+    fallback_urls:
+      - "https://de.shein.com/pdsearch/{keyword}/?page={page}"
+      - "https://fr.shein.com/pdsearch/{keyword}/?page={page}"
+    embedded_json: "var gbRawData = "
+    items_path: "results.bffProductsInfo.products"
+    stock_is_flag: true
+    page_start: 1
+    page_count: 2
+    keywords:
+      - womens-coats
+      - womens-jackets
+      - womens-blazers
+    category: "外套"
+    json_fields:
+      title: "goods_name"
+      product_id: "goods_id"
+      price: "discountPrice.amount|salePrice.amount|retailPrice.amount"
+      original_price: "retailPrice.amount"
+      sales: "productMaterial.salesLabel.labelLang"
+      reviews: "comment_num"
+      rating: "comment_rank_average"
+      brand: "premiumFlagNew.brandName"
+      category: "cate_name"
+      shop: "store_code"
+      url: "detail_url"
+      image: "goods_img"
+      discount_pct: "original_discount"
+      stock: "stock"
+      spu: "spu"

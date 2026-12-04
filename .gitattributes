@@ -1,0 +1,12 @@
+# 统一用 LF 存进仓库，工作区也保持 LF（build.sh 在 Linux/macOS 上必须能直接跑）
+* text=auto eol=lf
+
+# Windows 批处理必须用 CRLF，否则 cmd 解析会出问题
+*.bat text eol=crlf
+
+# 二进制
+*.exe binary
+*.zip binary
+*.jpg binary
+*.png binary
+*.webp binary

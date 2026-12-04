@@ -1,0 +1,82 @@
+# 服装商城采集 + 爆款检测配置
+# 每换一个新站点，主要改的是 sources 里的选择器，不用改 Go 代码。
+
+# 是否已获目标站点授权（工具会提示）
+authorized: false
+respect_robots: true
+
+concurrency: 4
+delay: 2s
+delay_jitter: 1500ms
+timeout: 30s
+user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+# proxy: "http://user:pass@host:port"
+
+output_dir: "./data"
+
+hot:
+  window_days: 7      # 增速计算窗口
+  min_score: 30       # 综合分门槛
+  min_sales: 100      # 最小销量，滤掉噪音
+  min_reviews: 10     # 最小评论数
+  top_n: 100
+  weights:
+    sales: 0.35       # 销量绝对值
+    velocity: 0.25    # 销量增速（需要两次运行才有值）
+    gmv: 0.20         # 成交额
+    conversion: 0.10  # 评论/销量，衡量真实成交
+    discount: 0.05    # 折扣力度
+    rating: 0.03      # 口碑
+    freshness: 0.02   # 新品加成
+
+sources:
+  # ---------- 示例 1：HTML 列表页解析 ----------
+  - name: demo_dresses
+    adapter: html_list
+    base_url: "https://example.com"
+    list_url: "https://example.com/women/dresses?page={page}"
+    page_start: 1
+    page_count: 3
+    category: "连衣裙"
+    item_selector: "div.product-card"
+    value_mode: text          # text | html
+    fields:
+      title: "h3.product-title"
+      price: "span.price"
+      original_price: "span.original-price"
+      sales: "span.sales-count"
+      reviews: "span.review-count"
+      rating: "span.rating"
+      shop: "span.shop-name"
+      image: "img.product-img"
+      url: "a.product-link"
+    attrs:
+      image: src
+      url: href
+    min_price: 0
+    max_price: 0
+
+  # ---------- 示例 2：JSON 接口（前端 XHR，通常更稳） ----------
+  - name: demo_api
+    adapter: json_api
+    base_url: "https://example.com"
+    api_url: "https://example.com/api/products?page={page}"
+    api_params:
+      category: "dress"
+    api_headers:
+      Accept: "application/json"
+    page_start: 1
+    page_count: 5
+    items_path: "data.items"      # 商品数组在 JSON 里的路径
+    json_fields:
+      title: "goods_name"
+      product_id: "goods_id"
+      price: "price_info.price"
+      original_price: "price_info.market_price"
+      sales: "sales_info.sold_num"
+      reviews: "comment_info.count"
+      rating: "comment_info.score"
+      brand: "brand_info.name"
+      image: "goods_image.url"
+      url: "goods_url"
+      tag: "selling_point"
