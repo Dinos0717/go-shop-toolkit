@@ -175,7 +175,7 @@ func usage() {
   spider help                          显示本帮助
 
 选项:
-  -c <路径>       配置文件路径（默认 configs/example.yaml）
+  -c <路径>       配置文件路径（默认自动找 configs/shein.yaml，其次 configs/example.yaml）
   -o <目录>       输出目录，覆盖配置文件里的 output_dir
   -source <名称>  只跑指定的数据源
   -no-score       只采集，不做爆款打分
