@@ -119,6 +119,52 @@ go build -o spider.exe ./cmd/spider
 
 **怎么找接口**：浏览器 F12 → Network → 筛选 XHR → 翻页时哪个请求发了两次，那就是它。`items_path` 就是响应里商品数组的位置。
 
+### 3. JSON-LD —— 结构化数据（比 CSS 选择器稳）
+
+很多站点会在 HTML 里放 `<script type="application/ld+json">`，用 schema.org 的标准格式
+描述商品（`Product` / `ProductGroup`）。它比 CSS 选择器可靠：
+
+1. 站点改版时选择器经常先失效，而 JSON-LD 是给搜索引擎用的，商家为了 SEO 不太会乱改
+2. 字段带类型——价格是数字、评分是 0~5 的数值，不用从 `"¥129.90"` 里猜
+3. 一个商品一条结构化数据，不用逐个节点分辨哪个是标题哪个是价格
+
+**列表页优先读 JSON-LD**（`prefer_jsonld`）：
+
+```yaml
+- name: demo
+  adapter: html_list
+  prefer_jsonld: true       # 读到就用 JSON-LD，读不到再回退 CSS 选择器
+```
+
+默认关闭——不少列表页的 JSON-LD 只描述了其中一个商品（Shein 搜索页就只有面包屑），
+直接用会得到错误的列表。
+
+**详情页 JSON-LD 补全**（`detail_jsonld`）：列表页给的是上架信息（标题/价格/销量），
+详情页给的是成交信息（评分/评论数/描述/库存）。两边各取所长：
+
+```yaml
+  detail_jsonld: true       # 抓详情页，用 JSON-LD 补全
+  detail_limit: 10          # 只对前 10 个商品抓（请求量是列表页的 N 倍）
+  detail_overwrite: false   # 默认只补空缺，不覆盖列表页已有的值
+```
+
+字段映射默认走内置表（`name` → title、`offers.price` → price、
+`aggregateRating.rviewCount` → reviews …），要改就写 `jsonld_fields`：
+
+```yaml
+  jsonld_fields:
+    title: "name"
+    price: "offers.price|offers.lowPrice"
+    reviews: "aggregateRating.reviewCount"
+```
+
+几个已处理的坑：
+
+- **商品组（ProductGroup）**：一个商品下挂若干变体（尺码/颜色），价格分散在变体上。
+  工具包取**所有变体的最低价**——变体在页面上的顺序不是价格，按顺序取会让同一件商品的价格随页面排序变来变去
+- **offers 写法不一**：可能是 `null`、单个对象、数组，或只有 `lowPrice` 的 AggregateOffer，都认
+- **面包屑不算商品**：列表页上通常只有 `BreadcrumbList` 一种 JSON-LD，不会被误当成商品
+
 ---
 
 ## 爆款打分模型
@@ -193,6 +239,37 @@ proxy: "http://user:pass@host:port"
 delay: 5s
 delay_jitter: 3s
 ```
+
+### TLS 指纹伪装（`tls_profile`）
+
+不少站点的风控不只看 UA 和 Cookie，而是直接看 **TLS 握手的指纹**（JA3/JA4）。
+Go 标准库的握手特征和浏览器不一样——同一个 UA，用 Go 抓就是机器人，用浏览器抓就是正常流量。
+
+开启后改用 [tls-client](https://github.com/bogdanfinn/tls-client)（uTLS）伪装浏览器握手：
+
+```yaml
+user_agent: "Mozilla/5.0 ... Chrome/131.0.0.0 Safari/537.36"
+tls_profile: "chrome_131"        # 版本要和 UA 对上
+```
+
+实测对比（`tls.peet.ws` 探测）：
+
+| | JA3 特征 | HTTP/2 |
+|---|---|---|
+| 标准库 net/http | 扩展顺序 `0-11-65281-23-18-5-10-13-50-43-51`，无 GREASE | 协商结果与浏览器不同 |
+| `tls_profile: chrome_131` | GREASE + Chrome 的密码套件顺序 | SETTINGS 帧与 Chrome 一致 |
+
+请求头也按 Chrome 的顺序发送（`sec-fetch-*` / `upgrade-insecure-requests` 等），
+不然 TLS 指纹对了、头部顺序是 Go 风格的，一样露馅。
+
+**注意**：
+
+- 指纹只覆盖 TLS/HTTP 层，**替代不了降速和 Cookie 维持**，两者要一起用
+- 指纹被识别时，多半是 IP 已经被标记了，换指纹没用——该换代理或换区域入口
+- 留着空值就是标准库行为，不影响现有配置
+
+可选值：`chrome_103` ~ `chrome_154`、`firefox_102` ~ `firefox_148`、`safari_*`、`opera_*`、`brave_146`
+（也可以在单个 source 里写 `tls_profile` 覆盖全局设置）
 
 ---
 
@@ -305,18 +382,20 @@ fallback_urls:
 | 坑 | 现象 | 解决方案 |
 |---|---|---|
 | 销量字段格式 | `"6.8k+ sold"`，且在 10000 处封顶 | `normalize.Sales` 支持 k/w/万 单位 |
-| **价格字段陷阱** | 无折扣时 `discountPrice.amount` 是 `"0.00"`，实际售价在 `salePrice.amount` | 配置支持**回退链** `a\|b\|c`，自动跳过零值 |
+| **价格字段陷阱** | `discountPrice.amount` 不是价格：欧区它基本恒为 0，美区才等于「原价 − 现价」。用它当现价，折扣商品的价格全被记成折扣额 | 价格取 `salePrice.amount`；立减金额用 `retailDiscountPrice.amount`（美区欧区都对），折扣率用 `retailDiscountPercent`。**2026-12-04 拿美区真实抓包 + 欧区实测复核过** |
 | 评论数封顶 | 超过 1001 显示 "1000+"，导致 `评论/销量` 算出 100% 虚高转化率 | `reviews_cap` + `min_sales_for_conversion` 双重保护 |
 | 库存字段 | `stock` 是布尔标志（1=有货）不是数量，按数量解读会满屏误报"库存紧张" | `stock_is_flag: true` |
 | 重复商品 | 多关键词/多页返回相同商品（780 条里只有 743 唯一） | 采集层自动去重 |
 | **风控挑战页** | 返回 **HTTP 200** + 验证码页面，不重定向、不返回 4xx，只看状态码发现不了 | 内容特征识别（`risk/challenge`、`captcha_type` 等） |
 | 假增速 | 一天内反复运行调试，两次快照只隔几十分钟却算出"日增4100件" | `min_velocity_gap_hours` 最小间隔门槛 + 小数天外推 |
+| **商品 id 会漂** | URL 末段是商品标题 slug，站点改了标题 slug 就变，同一件商品下次快照换了个 ID，增速算不出来 | `deriveID` 优先取 URL 里的 `-p-559080414` 数字（= goods_id，和列表页内嵌 JSON 里的 `goods_id` 同一个值） |
 
 ---
 
 ## 参考的 Go 爬虫生态
 
-本工具包只用 `goquery`（解析）+ `yaml.v3`（配置），没有引入重量级框架。若你的场景需要：
+本工具包只用了三个依赖：`goquery`（HTML 解析）+ `yaml.v3`（配置）+ `tls-client`（TLS 指纹伪装，可选），
+没有引入重量级框架。若你的场景需要：
 
 - **colly**（gocolly/colly/v2）—— 通用爬虫框架，带 robots.txt、域名级限速、并发控制，适合全站爬取
 - **go-rod** / **playwright-go** —— 无头浏览器，处理 JS 渲染页和登录态
@@ -326,3 +405,26 @@ fallback_urls:
 - **goribot** / **Gospider** —— 分布式调度，多机部署
 
 本工具包定位是**垂直的服装选品场景**，追求配置灵活和开箱即用，因此没做全站爬取和分布式。
+
+### 采集策略的优先级
+
+工具包内部按这个顺序取数据，越靠前越稳：
+
+1. **内嵌 JSON**（`embedded_json`）—— 页面里 `var gbRawData = {...}` 这种初始数据。
+   Shein 走的就是这条，750KB 的 JSON，字段最全
+2. **JSON-LD**（`prefer_jsonld` / `detail_jsonld`）—— schema.org 结构化数据
+3. **CSS 选择器**（`item_selector` + `fields`）—— 通用兜底
+
+`embedded_json` 可以写多个候选标记，用逗号分隔，取第一个命中的：
+
+```yaml
+embedded_json: "var gbRawData = , window.gbRawData = "
+```
+
+另外 `root_fields` 能取整页 JSON 顶层、不在单个商品里的数据（Shein 的币种和总命中数就挂在顶层）：
+
+```yaml
+root_fields:
+  currency: "currency"
+  total_matches: "results.sum"
+```

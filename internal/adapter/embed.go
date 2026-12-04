@@ -14,10 +14,34 @@ import (
 //	window.__INITIAL_STATE__ = {...};
 //
 // 这种形式内嵌在 HTML 里，比解析 DOM 稳定得多。
+//
+// marker 可以写多个候选，用逗号分隔，按顺序取第一个命中的。
+// 同一站点在不同时期可能换写法（"var gbRawData = " / "window.gbRawData = "），
+// 两个都写上更保险。
 func extractEmbeddedJSON(html string, marker string) ([]byte, error) {
 	if marker == "" {
 		return nil, fmt.Errorf("embedded_json 标记为空")
 	}
+	var lastErr error
+	for _, m := range strings.Split(marker, ",") {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			continue
+		}
+		raw, err := extractEmbeddedJSONOne(html, m)
+		if err == nil {
+			return raw, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("embedded_json 标记为空")
+	}
+	return nil, lastErr
+}
+
+// extractEmbeddedJSONOne 按单个标记提取内嵌 JSON
+func extractEmbeddedJSONOne(html string, marker string) ([]byte, error) {
 	i := strings.Index(html, marker)
 	if i < 0 {
 		return nil, fmt.Errorf("页面中找不到标记 %q", marker)

@@ -17,6 +17,11 @@ type Config struct {
 	Timeout     time.Duration `yaml:"timeout"`
 	UserAgent   string        `yaml:"user_agent"`
 	Proxy       string        `yaml:"proxy"`
+	// TLS 指纹伪装：把 TLS 握手伪装成指定浏览器的特征（JA3/JA4）。
+	// 不少站点的风控会按握手指纹识别机器人，Go 标准库的指纹和浏览器不一样，
+	// 同一个 UA 用 Go 抓就被拦。例: "chrome_131"，最好与 user_agent 里的
+	// Chrome 版本对上。留空则用标准库 net/http。
+	TLSProfile string `yaml:"tls_profile"`
 	// 遵守 robots.txt（强烈建议保持 true）
 	RespectRobots bool `yaml:"respect_robots"`
 	// 尊重站点 ToS 提示：置 true 时工具会在日志中要求你确认已获授权
@@ -55,6 +60,24 @@ type Source struct {
 	DetailURLField string            `yaml:"detail_url_field"`
 	DetailFields   map[string]string `yaml:"detail_fields"`
 
+	// TLSProfile 覆盖全局的 tls_profile。留空表示沿用全局设置。
+	TLSProfile string `yaml:"tls_profile"`
+
+	// PreferJSONLD：列表页优先读 schema.org JSON-LD，读不到再回退到 CSS 选择器。
+	// 默认关闭——很多列表页的 JSON-LD 只描述其中一个商品，直接用会得到错误的列表。
+	PreferJSONLD bool `yaml:"prefer_jsonld"`
+	// DetailJSONLD：抓商品详情页，用页面里的 schema.org JSON-LD 补全字段。
+	// 比 CSS 选择器稳，站点改版时也不容易失效。
+	DetailJSONLD bool `yaml:"detail_jsonld"`
+	// DetailLimit：只对前 N 个商品抓详情页，0 表示不限制。
+	// 详情页请求量是列表页的 N 倍，默认限制，避免把站点打爆。
+	DetailLimit int `yaml:"detail_limit"`
+	// JSONLDFields：JSON-LD 字段映射，字段名 -> JSON-LD 路径。
+	// 路径支持 "a.b|c.d" 回退链，取第一个有意义的值。留空用内置默认映射。
+	JSONLDFields map[string]string `yaml:"jsonld_fields"`
+	// DetailOverwrite：详情页的值覆盖列表页已有的值。默认只补空缺。
+	DetailOverwrite bool `yaml:"detail_overwrite"`
+
 	// json_api 模式
 	APIURL     string            `yaml:"api_url"`
 	APIParams  map[string]string `yaml:"api_params"`
@@ -62,8 +85,12 @@ type Source struct {
 	ItemsPath  string            `yaml:"items_path"` // JSON 里商品数组的路径，如 "data.items"
 	// JSON 字段路径映射: 字段名 -> 相对路径，如 "price" -> "price.min"
 	JSONFields map[string]string `yaml:"json_fields"`
+	// RootFields：整页 JSON 顶层的数据，不在单个商品里。
+	// 例如 Shein 的币种 currency 和总命中数 sum 都挂在 gbRawData 顶层。
+	RootFields map[string]string `yaml:"root_fields"`
 	// EmbeddedJSON：当接口返回的是 HTML 时，从页面内嵌的 JS 变量里取 JSON。
 	// 例如 Shein: "var gbRawData = "。留空则按纯 JSON 接口处理。
+	// 可以写多个候选标记，用逗号分隔，按顺序尝试第一个命中的。
 	EmbeddedJSON string `yaml:"embedded_json"`
 	// 备用入口：主入口被风控时依次尝试。
 	// 例如 Shein 的 us./de./fr. 是独立的风控桶，封一个不影响其它。

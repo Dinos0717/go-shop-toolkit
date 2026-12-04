@@ -3,17 +3,16 @@ package adapter
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/Dinos0717/go-shop-toolkit/internal/config"
 	"github.com/Dinos0717/go-shop-toolkit/internal/fetch"
 	"github.com/Dinos0717/go-shop-toolkit/internal/models"
 	"github.com/Dinos0717/go-shop-toolkit/internal/normalize"
-	"github.com/PuerkitoBio/goquery"
 )
 
 // HTMLAdapter 通过 CSS 选择器解析列表页 HTML。
@@ -31,7 +30,7 @@ func (a *HTMLAdapter) EndpointsUsed() []string {
 
 // Fetch 抓取列表页
 func (a *HTMLAdapter) Fetch(ctx context.Context, g *config.Config, src *config.Source) ([]models.Product, error) {
-	client, err := fetch.New(g)
+	client, err := fetch.New(g, fetch.WithTLSProfile(src.TLSProfile))
 	if err != nil {
 		return nil, err
 	}
@@ -47,22 +46,27 @@ func (a *HTMLAdapter) Fetch(ctx context.Context, g *config.Config, src *config.S
 		if err != nil {
 			return out, fmt.Errorf("source %s 第 %d 页失败: %w", src.Name, page, err)
 		}
-		body, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			return out, fmt.Errorf("source %s 读取响应失败: %w", src.Name, err)
-		}
-		items, err := parseListPage(body, src)
+		items, err := parseListPage(resp.Body, src)
 		if err != nil {
 			return out, fmt.Errorf("source %s 第 %d 页解析失败: %w", src.Name, page, err)
 		}
 		out = append(out, items...)
 	}
-	return dedupe(out), nil
+	out = dedupe(out)
+	enrichWithDetail(ctx, client, src, out)
+	return out, nil
 }
 
 // parseListPage 解析单页 HTML
 func parseListPage(body []byte, src *config.Source) ([]models.Product, error) {
+	// 优先读 JSON-LD：结构化数据比 CSS 选择器稳，站点改版时也不容易失效。
+	// 读不到再回退到 CSS 选择器。
+	if src.PreferJSONLD {
+		if items := parseJSONLDList(body, src); len(items) > 0 {
+			return items, nil
+		}
+	}
+
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
 	if err != nil {
 		return nil, err

@@ -101,7 +101,11 @@ func TestExtractEmbeddedJSONNotFound(t *testing.T) {
 // TestDeriveID 验证从 URL 派生商品 ID
 func TestDeriveID(t *testing.T) {
 	cases := map[string]string{
-		"https://us.shein.com/Avenya-Dress-p-559080414.html?x=1": "Avenya-Dress-p-559080414",
+		// "-p-559080414" 里的数字才是商品 id（goods_id），
+		// 它和列表页内嵌 JSON 里的 goods_id 是同一个值。
+		// 用整段 slug 派生的话，站点改了商品标题、slug 跟着变，
+		// 同一件商品在下次快照里就换了个 ID，打分引擎认不出来、增速算不了。
+		"https://us.shein.com/Avenya-Dress-p-559080414.html?x=1": "559080414",
 		"https://example.com/p/1001":                             "1001",
 		"https://example.com/goods/abc.html":                     "abc",
 		"":                                                       "",

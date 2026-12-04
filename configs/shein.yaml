@@ -18,8 +18,17 @@
 #    - 欧区 de./fr.：没有销量字段，只有 comment_num（1001 处封顶）+ 评分
 #    → 下面主用美区（字段全），欧区兜底。引擎会自动识别有无销量并调整权重。
 #
-# 5. 价格字段有坑：无折扣时 discountPrice.amount 是 "0.00"，实际售价在
-#    salePrice.amount，retailPrice.amount 是原价。配置里用回退链解决。
+# 5. 价格字段有坑（2026-12-04 拿美区真实抓包 + 欧区实测复核过）：
+#    salePrice.amount   = 现价
+#    retailPrice.amount = 原价
+#    retailDiscountPrice.amount = 立减金额 = 原价 - 现价（美区欧区都对）
+#    retailDiscountPercent       = 折扣百分比（美区欧区都对）
+#    discountPrice.amount        = 另一种折扣（活动/券），不是立减金额：
+#                                 欧区基本都是 0，美区才等于 retailPrice - salePrice
+#    original_discount            = 欧区恒为 0，不可用
+#    → 之前把 discountPrice 放在价格回退链第一位，折扣商品的价格全被记成了折扣额；
+#      折扣率也一直是 0，折扣维度权重白白浪费。现在价格取 salePrice，
+#      立减金额和折扣率分别走 retailDiscountPrice / retailDiscountPercent。
 #
 # 6. robots.txt 未禁止 /pdsearch/。
 #
@@ -34,6 +43,13 @@ delay: 6s
 delay_jitter: 5s
 timeout: 45s
 user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+# TLS 指纹伪装。把 TLS 握手伪装成 Chrome 131 的特征（JA3/JA4），
+# 用来对付「按握手指纹识别机器人」的风控——同一个 UA，Go 标准库的指纹
+# 和浏览器不一样，很容易被一眼认出来。
+# 版本要和上面的 user_agent 对上，否则 UA 说 131、指纹说是 154，反而更假。
+# 留空则用标准库 net/http。可选值见 README（chrome_131 / firefox_120 ...）。
+tls_profile: "chrome_131"
 
 # 输出目录。相对路径以「配置文件所在目录」为基准。
 # 本文件在 configs/ 下，所以实际输出到 <程序目录>/configs/data/shein。
@@ -84,10 +100,20 @@ sources:
     fallback_urls:
       - "https://de.shein.com/pdsearch/{keyword}/?page={page}"
       - "https://fr.shein.com/pdsearch/{keyword}/?page={page}"
-    embedded_json: "var gbRawData = "
+    # 内嵌 JSON 标记。可以写多个候选，用逗号分隔，取第一个命中的。
+    embedded_json: "var gbRawData = , window.gbRawData = "
     items_path: "results.bffProductsInfo.products"
+    # 顶层数据：币种和总命中数挂在 gbRawData 根上，不在单个商品里
+    root_fields:
+      currency: "currency"
+      total_matches: "results.sum"
     # Shein 的 stock 字段是布尔标志（1=有货），不是库存数量
     stock_is_flag: true
+    # 详情页 JSON-LD 补全：默认不开。
+    # 列表页已经拿到标题/价格/销量/评论/评分/品牌/图片，详情页的 JSON-LD 主要多出
+    # 币种和变体最低价，但请求量翻倍、也更容易撞上风控。需要时再打开。
+    # detail_jsonld: true
+    # detail_limit: 10
     page_start: 1
     page_count: 3
     keywords:
@@ -98,8 +124,8 @@ sources:
     json_fields:
       title: "goods_name"
       product_id: "goods_id"
-      # 回退链：discountPrice 无折扣时是 "0.00"，会跳过；实际售价取 salePrice
-      price: "discountPrice.amount|salePrice.amount|retailPrice.amount"
+      # 现价取 salePrice；无折扣时 salePrice 可能等于 retailPrice，两者都取
+      price: "salePrice.amount|retailPrice.amount"
       original_price: "retailPrice.amount"
       # 销量在 productMaterial.salesLabel.labelLang，形如 "6.8k+ sold"
       sales: "productMaterial.salesLabel.labelLang"
@@ -111,7 +137,11 @@ sources:
       url: "detail_url"
       image: "goods_img"
       # 附加信息落到 extra
-      discount_pct: "original_discount"
+      discount_pct: "retailDiscountPercent|original_discount"
+      # 立减金额 = 原价 - 现价。注意它不是价格，别当 price 用。
+      # 用 retailDiscountPrice 而不是 discountPrice：欧区 discountPrice 基本是 0，
+      # 美区才等于 retailPrice - salePrice，retailDiscountPrice 两个区都对。
+      discount_amount: "retailDiscountPrice.amount"
       stock: "stock"
       spu: "spu"
       business_model: "business_model"
@@ -125,8 +155,13 @@ sources:
     fallback_urls:
       - "https://de.shein.com/pdsearch/{keyword}/?page={page}"
       - "https://fr.shein.com/pdsearch/{keyword}/?page={page}"
-    embedded_json: "var gbRawData = "
+    # 内嵌 JSON 标记。可以写多个候选，用逗号分隔，取第一个命中的。
+    embedded_json: "var gbRawData = , window.gbRawData = "
     items_path: "results.bffProductsInfo.products"
+    # 顶层数据：币种和总命中数挂在 gbRawData 根上，不在单个商品里
+    root_fields:
+      currency: "currency"
+      total_matches: "results.sum"
     stock_is_flag: true
     page_start: 1
     page_count: 2
@@ -138,7 +173,7 @@ sources:
     json_fields:
       title: "goods_name"
       product_id: "goods_id"
-      price: "discountPrice.amount|salePrice.amount|retailPrice.amount"
+      price: "salePrice.amount|retailPrice.amount"
       original_price: "retailPrice.amount"
       sales: "productMaterial.salesLabel.labelLang"
       reviews: "comment_num"
@@ -148,7 +183,11 @@ sources:
       shop: "store_code"
       url: "detail_url"
       image: "goods_img"
-      discount_pct: "original_discount"
+      discount_pct: "retailDiscountPercent|original_discount"
+      # 立减金额 = 原价 - 现价。注意它不是价格，别当 price 用。
+      # 用 retailDiscountPrice 而不是 discountPrice：欧区 discountPrice 基本是 0，
+      # 美区才等于 retailPrice - salePrice，retailDiscountPrice 两个区都对。
+      discount_amount: "retailDiscountPrice.amount"
       stock: "stock"
       spu: "spu"
 
@@ -160,8 +199,13 @@ sources:
     fallback_urls:
       - "https://de.shein.com/pdsearch/{keyword}/?page={page}"
       - "https://fr.shein.com/pdsearch/{keyword}/?page={page}"
-    embedded_json: "var gbRawData = "
+    # 内嵌 JSON 标记。可以写多个候选，用逗号分隔，取第一个命中的。
+    embedded_json: "var gbRawData = , window.gbRawData = "
     items_path: "results.bffProductsInfo.products"
+    # 顶层数据：币种和总命中数挂在 gbRawData 根上，不在单个商品里
+    root_fields:
+      currency: "currency"
+      total_matches: "results.sum"
     stock_is_flag: true
     page_start: 1
     page_count: 2
@@ -173,7 +217,7 @@ sources:
     json_fields:
       title: "goods_name"
       product_id: "goods_id"
-      price: "discountPrice.amount|salePrice.amount|retailPrice.amount"
+      price: "salePrice.amount|retailPrice.amount"
       original_price: "retailPrice.amount"
       sales: "productMaterial.salesLabel.labelLang"
       reviews: "comment_num"
@@ -183,6 +227,10 @@ sources:
       shop: "store_code"
       url: "detail_url"
       image: "goods_img"
-      discount_pct: "original_discount"
+      discount_pct: "retailDiscountPercent|original_discount"
+      # 立减金额 = 原价 - 现价。注意它不是价格，别当 price 用。
+      # 用 retailDiscountPrice 而不是 discountPrice：欧区 discountPrice 基本是 0，
+      # 美区才等于 retailPrice - salePrice，retailDiscountPrice 两个区都对。
+      discount_amount: "retailDiscountPrice.amount"
       stock: "stock"
       spu: "spu"

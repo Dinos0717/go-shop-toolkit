@@ -12,6 +12,12 @@ timeout: 30s
 user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 # proxy: "http://user:pass@host:port"
 
+# TLS 指纹伪装：把 TLS 握手伪装成指定浏览器（JA3/JA4），
+# 对付「按握手指纹识别机器人」的风控。
+# 版本要和 user_agent 对上（这里 UA 是 Chrome 131，所以填 chrome_131）。
+# 留空 = 用标准库 net/http。可选值见 README。
+# tls_profile: "chrome_131"
+
 output_dir: "./data"
 
 hot:
@@ -55,6 +61,14 @@ sources:
       url: href
     min_price: 0
     max_price: 0
+    # 列表页优先读 schema.org JSON-LD（比 CSS 选择器稳，改版也不容易失效）。
+    # 默认关闭：不少列表页的 JSON-LD 只描述其中一个商品，直接用会得到错误的列表。
+    # prefer_jsonld: true
+    #
+    # 详情页 JSON-LD 补全：抓商品详情页，用 JSON-LD 补齐列表页缺的字段。
+    # 请求量是列表页的 N 倍，detail_limit 限制条数。
+    # detail_jsonld: true
+    # detail_limit: 10
 
   # ---------- 示例 2：JSON 接口（前端 XHR，通常更稳） ----------
   - name: demo_api
@@ -68,6 +82,12 @@ sources:
     page_start: 1
     page_count: 5
     items_path: "data.items"      # 商品数组在 JSON 里的路径
+    # 内嵌 JSON 标记：接口返回的是 HTML 时，从页面里的 JS 变量取 JSON。
+    # 可以写多个候选，用逗号分隔，取第一个命中的。
+    # embedded_json: "var gbRawData = , window.gbRawData = "
+    # 顶层数据：挂在整页 JSON 根上、不在单个商品里的字段
+    # root_fields:
+    #   currency: "currency"
     json_fields:
       title: "goods_name"
       product_id: "goods_id"

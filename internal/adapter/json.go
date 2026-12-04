@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -35,7 +34,7 @@ func (a *JSONAdapter) EndpointsUsed() []string {
 
 // Fetch 抓取数据
 func (a *JSONAdapter) Fetch(ctx context.Context, g *config.Config, src *config.Source) ([]models.Product, error) {
-	client, err := fetch.New(g)
+	client, err := fetch.New(g, fetch.WithTLSProfile(src.TLSProfile))
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +65,9 @@ func (a *JSONAdapter) Fetch(ctx context.Context, g *config.Config, src *config.S
 			out = append(out, items...)
 		}
 	}
-	return dedupe(out), nil
+	out = dedupe(out)
+	enrichWithDetail(ctx, client, src, out)
+	return out, nil
 }
 
 // fetchWithFailover 依次尝试各入口，第一个成功的即采用
@@ -133,11 +134,7 @@ func (a *JSONAdapter) fetchPage(ctx context.Context, client *fetch.Client, src *
 	if err != nil {
 		return nil, err
 	}
-	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if err != nil {
-		return nil, err
-	}
+	body := resp.Body
 
 	var root interface{}
 	if src.EmbeddedJSON != "" {
@@ -147,6 +144,12 @@ func (a *JSONAdapter) fetchPage(ctx context.Context, client *fetch.Client, src *
 			// 这种情况要让上层切到备用入口，所以包装成 ErrRiskControl。
 			if looksLikeRiskPage(string(body)) {
 				return nil, fmt.Errorf("%w: 页面无预期数据，疑似风控挑战页", fetch.ErrRiskControl)
+			}
+			// 页面里没有预期的内嵌 JSON，但可能有 schema.org JSON-LD
+			if src.PreferJSONLD {
+				if items := parseJSONLDList(body, src); len(items) > 0 {
+					return items, nil
+				}
 			}
 			return nil, err
 		}
@@ -185,6 +188,15 @@ func (a *JSONAdapter) fetchPage(ctx context.Context, client *fetch.Client, src *
 			}
 			applyJSONField(&p, field, value, baseURL, src.StockIsFlag)
 		}
+		// 根级字段：有些数据挂在整页 JSON 的顶层，不在单个商品里。
+		// 例如 Shein 的币种 currency 和总命中数 sum。
+		for field, pathSpec := range src.RootFields {
+			value, ok := digRootValueChain(root, pathSpec)
+			if !ok {
+				continue
+			}
+			applyJSONField(&p, field, value, baseURL, src.StockIsFlag)
+		}
 		if p.ProductID == "" {
 			p.ProductID = deriveID(p.URL)
 		}
@@ -207,6 +219,8 @@ func applyJSONField(p *models.Product, field string, raw interface{}, baseURL st
 		p.Price = normalize.Price(value)
 	case "original_price":
 		p.OriginalPrice = normalize.Price(value)
+	case "currency":
+		p.Currency = value
 	case "sales":
 		p.Sales = normalize.Sales(value)
 	case "sales_30d":
@@ -312,6 +326,16 @@ func urlEscape(s string) string {
 		}
 	}
 	return r
+}
+
+// digRootValueChain 从整页 JSON 的根对象里按回退链取值。
+// 根对象是 interface{}（可能是数组），所以先断言成 map。
+func digRootValueChain(root interface{}, spec string) (interface{}, bool) {
+	m, ok := root.(map[string]interface{})
+	if !ok {
+		return nil, false
+	}
+	return digValueChain(m, spec)
 }
 
 // digItems 按点路径挖出商品数组，例如 "data.items" / "result.list"

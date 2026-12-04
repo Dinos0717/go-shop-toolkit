@@ -221,3 +221,105 @@ func TestEndToEnd(t *testing.T) {
 		t.Errorf("expected velocity flag on 2nd run")
 	}
 }
+
+// TestJSONLDDetail 验证详情页 JSON-LD 能补全列表页缺的字段。
+//
+// 列表页只给标题和链接，价格/品牌/评分/评论数/库存全靠详情页的
+// schema.org JSON-LD 补——这也是真实站点最常见的分工。
+func TestJSONLDDetail(t *testing.T) {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/list", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<html><body>
+<div class="card"><a class="lk" href="/p/1001"></a><div class="ti">碎花连衣裙</div></div>
+<div class="card"><a class="lk" href="/p/1002"></a><div class="ti">男士衬衫</div></div>
+</body></html>`)
+	})
+
+	mux.HandleFunc("/p/1001", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<html><head>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"ProductGroup","name":"碎花连衣裙",
+ "url":"%s/p/1001.html","brand":{"@type":"Brand","name":"SHEIN"},
+ "image":["https://img.example.com/1001.jpg"],
+ "aggregateRating":{"ratingValue":"4.7","reviewCount":"321"},
+ "hasVariant":[
+  {"@type":"Product","offers":{"@type":"Offer","price":"20.71","priceCurrency":"USD","availability":"https://schema.org/InStock"}},
+  {"@type":"Product","offers":{"@type":"Offer","price":"16.99","priceCurrency":"USD","availability":"https://schema.org/InStock"}}]}
+</script></head><body></body></html>`, srvURL(r))
+	})
+
+	// 第二个商品没有 JSON-LD：详情页补全失败不该影响其它商品
+	mux.HandleFunc("/p/1002", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<html><body>没有结构化数据</body></html>`)
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfg := &config.Config{
+		Delay: time.Millisecond, DelayJitter: time.Millisecond,
+		Timeout: 10 * time.Second, UserAgent: "test",
+	}
+	src := &config.Source{
+		Name: "fake_ld", Adapter: "html_list", BaseURL: srv.URL,
+		ListURL: srv.URL + "/list?page={page}", PageStart: 1, PageCount: 1,
+		ItemSelector: "div.card",
+		Attrs:        map[string]string{"url": "href"},
+		Fields:       map[string]string{"title": "div.ti", "url": "a.lk"},
+		DetailJSONLD: true,
+		DetailLimit:  5,
+	}
+
+	ad, err := adapter.New(src)
+	if err != nil {
+		t.Fatalf("adapter: %v", err)
+	}
+	items, err := ad.Fetch(context.Background(), cfg, src)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("商品数 = %d, want 2", len(items))
+	}
+
+	var dress *models.Product
+	for i := range items {
+		if items[i].ProductID == "1001" {
+			dress = &items[i]
+		}
+	}
+	if dress == nil {
+		t.Fatalf("没找到商品 1001，实际: %+v", items)
+	}
+	if dress.Brand != "SHEIN" {
+		t.Errorf("brand = %q, want SHEIN（应来自详情页 JSON-LD）", dress.Brand)
+	}
+	if dress.Currency != "USD" {
+		t.Errorf("currency = %q, want USD", dress.Currency)
+	}
+	// 价格取变体最低价（16.99），不是第一个变体的 20.71
+	if dress.Price != 16.99 {
+		t.Errorf("price = %v, want 16.99（变体最低价）", dress.Price)
+	}
+	if dress.Rating != 4.7 {
+		t.Errorf("rating = %v, want 4.7", dress.Rating)
+	}
+	if dress.Reviews != 321 {
+		t.Errorf("reviews = %v, want 321", dress.Reviews)
+	}
+	if !dress.StockKnown || dress.Stock != 1 {
+		t.Errorf("stock = %v known = %v, want 1/true", dress.Stock, dress.StockKnown)
+	}
+	if dress.Image != "https://img.example.com/1001.jpg" {
+		t.Errorf("image = %q", dress.Image)
+	}
+}
+
+// srvURL 从请求里取站点根地址
+func srvURL(r *http.Request) string {
+	return "http://" + r.Host
+}
